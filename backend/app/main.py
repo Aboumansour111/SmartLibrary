@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from .processor import get_pages, init_database, process_pdf, search_pages
 
@@ -73,11 +74,7 @@ def run_ocr(book_id: str) -> None:
             progress=update_progress,
         )
         metadata = read_metadata(book_id)
-        metadata.update(
-            status="completed",
-            processed_pages=total,
-            total_pages=total,
-        )
+        metadata.update(status="completed", processed_pages=total, total_pages=total)
         write_metadata(book_id, metadata)
     except Exception as exc:
         metadata = read_metadata(book_id)
@@ -91,10 +88,7 @@ def health() -> dict:
 
 
 @app.post("/books/upload")
-async def upload_book(
-    title: str = Form(...),
-    file: UploadFile = File(...),
-) -> dict:
+async def upload_book(title: str = Form(...), file: UploadFile = File(...)) -> dict:
     if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
         raise HTTPException(status_code=400, detail="فقط فایل PDF پذیرفته می‌شود")
 
@@ -102,8 +96,8 @@ async def upload_book(
     book_dir = BOOKS_DIR / book_id
     book_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = book_dir / "original.pdf"
-
     size = 0
+
     try:
         with pdf_path.open("wb") as output:
             while True:
@@ -151,7 +145,7 @@ async def upload_book(
 @app.post("/books/{book_id}/process")
 def process_book(book_id: str, background_tasks: BackgroundTasks) -> dict:
     metadata = read_metadata(book_id)
-    if metadata["status"] == "processing":
+    if metadata["status"] in ("queued", "processing"):
         return {"message": "پردازش این کتاب در حال انجام است", "book": metadata}
     if metadata["status"] == "completed":
         return {"message": "این کتاب قبلاً پردازش شده است", "book": metadata}
@@ -172,6 +166,17 @@ def book_pages(book_id: str, limit: int = 50) -> dict:
     if metadata["status"] != "completed":
         raise HTTPException(status_code=409, detail="پردازش کتاب هنوز کامل نشده است")
     return {"book": metadata, "pages": get_pages(DB_PATH, book_id, min(max(limit, 1), 200))}
+
+
+@app.get("/books/{book_id}/pages/{page_number}/image")
+def page_image(book_id: str, page_number: int) -> FileResponse:
+    read_metadata(book_id)
+    if page_number < 1:
+        raise HTTPException(status_code=404, detail="شماره صفحه نامعتبر است")
+    image_path = BOOKS_DIR / book_id / "pages" / f"page-{page_number:05d}.png"
+    if not image_path.is_file():
+        raise HTTPException(status_code=404, detail="تصویر صفحه پیدا نشد")
+    return FileResponse(image_path, media_type="image/png")
 
 
 @app.get("/search")
